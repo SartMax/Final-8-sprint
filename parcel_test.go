@@ -28,11 +28,31 @@ func getTestParcel() Parcel {
 	}
 }
 
+// initDB инициализирует тестовую БД
+func initTestDB(t *testing.T) *sql.DB {
+	// Создаем временную БД для тестов
+	db, err := sql.Open("sqlite", ":memory:")
+	require.NoError(t, err)
+
+	// Создаем таблицу
+	_, err = db.Exec(`
+		CREATE TABLE parcel (
+			number INTEGER PRIMARY KEY AUTOINCREMENT,
+			client INTEGER NOT NULL,
+			status TEXT NOT NULL,
+			address TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		)
+	`)
+	require.NoError(t, err)
+
+	return db
+}
+
 // TestAddGetDelete проверяет добавление, получение и удаление посылки
 func TestAddGetDelete(t *testing.T) {
 	// prepare
-	db, err := sql.Open("sqlite", "tracker.db")
-	require.NoError(t, err)
+	db := initTestDB(t)
 	defer db.Close()
 
 	store := NewParcelStore(db)
@@ -49,11 +69,10 @@ func TestAddGetDelete(t *testing.T) {
 	// проверьте, что значения всех полей в полученном объекте совпадают со значениями полей в переменной parcel
 	storedParcel, err := store.Get(id)
 	require.NoError(t, err)
-	require.Equal(t, id, storedParcel.Number)
-	require.Equal(t, parcel.Client, storedParcel.Client)
-	require.Equal(t, parcel.Status, storedParcel.Status)
-	require.Equal(t, parcel.Address, storedParcel.Address)
-	require.Equal(t, parcel.CreatedAt, storedParcel.CreatedAt)
+
+	// Обновляем ожидаемый номер посылки и сравниваем структуры целиком
+	parcel.Number = id
+	require.Equal(t, parcel, storedParcel)
 
 	// delete
 	// удалите добавленную посылку, убедитесь в отсутствии ошибки
@@ -68,8 +87,7 @@ func TestAddGetDelete(t *testing.T) {
 // TestSetAddress проверяет обновление адреса
 func TestSetAddress(t *testing.T) {
 	// prepare
-	db, err := sql.Open("sqlite", "tracker.db")
-	require.NoError(t, err)
+	db := initTestDB(t)
 	defer db.Close()
 
 	store := NewParcelStore(db)
@@ -91,14 +109,18 @@ func TestSetAddress(t *testing.T) {
 	// получите добавленную посылку и убедитесь, что адрес обновился
 	storedParcel, err := store.Get(id)
 	require.NoError(t, err)
-	require.Equal(t, newAddress, storedParcel.Address)
+
+	// Ожидаемая посылка с обновленным адресом
+	expectedParcel := parcel
+	expectedParcel.Number = id
+	expectedParcel.Address = newAddress
+	require.Equal(t, expectedParcel, storedParcel)
 }
 
 // TestSetStatus проверяет обновление статуса
 func TestSetStatus(t *testing.T) {
 	// prepare
-	db, err := sql.Open("sqlite", "tracker.db")
-	require.NoError(t, err)
+	db := initTestDB(t)
 	defer db.Close()
 
 	store := NewParcelStore(db)
@@ -119,14 +141,18 @@ func TestSetStatus(t *testing.T) {
 	// получите добавленную посылку и убедитесь, что статус обновился
 	storedParcel, err := store.Get(id)
 	require.NoError(t, err)
-	require.Equal(t, ParcelStatusSent, storedParcel.Status)
+
+	// Ожидаемая посылка с обновленным статусом
+	expectedParcel := parcel
+	expectedParcel.Number = id
+	expectedParcel.Status = ParcelStatusSent
+	require.Equal(t, expectedParcel, storedParcel)
 }
 
 // TestGetByClient проверяет получение посылок по идентификатору клиента
 func TestGetByClient(t *testing.T) {
 	// prepare
-	db, err := sql.Open("sqlite", "tracker.db")
-	require.NoError(t, err)
+	db := initTestDB(t)
 	defer db.Close()
 
 	store := NewParcelStore(db)
@@ -167,17 +193,75 @@ func TestGetByClient(t *testing.T) {
 	require.Equal(t, len(parcels), len(storedParcels))
 
 	// check
+	// Создаем мапу для сравнения без учета порядка
+	storedParcelMap := make(map[int]Parcel, len(storedParcels))
 	for _, parcel := range storedParcels {
-		// в parcelMap лежат добавленные посылки, ключ - идентификатор посылки, значение - сама посылка
-		// убедитесь, что все посылки из storedParcels есть в parcelMap
-		expectedParcel, exists := parcelMap[parcel.Number]
-		require.True(t, exists)
-
-		// убедитесь, что значения полей полученных посылок заполнены верно
-		require.Equal(t, expectedParcel.Number, parcel.Number)
-		require.Equal(t, expectedParcel.Client, parcel.Client)
-		require.Equal(t, expectedParcel.Status, parcel.Status)
-		require.Equal(t, expectedParcel.Address, parcel.Address)
-		require.Equal(t, expectedParcel.CreatedAt, parcel.CreatedAt)
+		storedParcelMap[parcel.Number] = parcel
 	}
+
+	// Сравниваем две мапы - они должны быть одинаковыми
+	require.Equal(t, parcelMap, storedParcelMap)
+}
+
+// TestSetAddressNonRegistered проверяет, что нельзя изменить адрес у не-зарегистрированной посылки
+func TestSetAddressNonRegistered(t *testing.T) {
+	db := initTestDB(t)
+	defer db.Close()
+
+	store := NewParcelStore(db)
+	parcel := getTestParcel()
+
+	// add
+	id, err := store.Add(parcel)
+	require.NoError(t, err)
+
+	// change status to sent
+	err = store.SetStatus(id, ParcelStatusSent)
+	require.NoError(t, err)
+
+	// try to change address - should fail
+	newAddress := "new address"
+	err = store.SetAddress(id, newAddress)
+	require.NoError(t, err) // Запрос выполнится, но ничего не изменит
+
+	// check that address didn't change
+	storedParcel, err := store.Get(id)
+	require.NoError(t, err)
+
+	// Ожидаемая посылка с оригинальным адресом
+	expectedParcel := parcel
+	expectedParcel.Number = id
+	expectedParcel.Status = ParcelStatusSent
+	require.Equal(t, expectedParcel, storedParcel)
+}
+
+// TestDeleteNonRegistered проверяет, что нельзя удалить не-зарегистрированную посылку
+func TestDeleteNonRegistered(t *testing.T) {
+	db := initTestDB(t)
+	defer db.Close()
+
+	store := NewParcelStore(db)
+	parcel := getTestParcel()
+
+	// add
+	id, err := store.Add(parcel)
+	require.NoError(t, err)
+
+	// change status to sent
+	err = store.SetStatus(id, ParcelStatusSent)
+	require.NoError(t, err)
+
+	// try to delete - should fail
+	err = store.Delete(id)
+	require.NoError(t, err) // Запрос выполнится, но ничего не удалит
+
+	// check that parcel still exists
+	storedParcel, err := store.Get(id)
+	require.NoError(t, err)
+
+	// Ожидаемая посылка с обновленным статусом
+	expectedParcel := parcel
+	expectedParcel.Number = id
+	expectedParcel.Status = ParcelStatusSent
+	require.Equal(t, expectedParcel, storedParcel)
 }
